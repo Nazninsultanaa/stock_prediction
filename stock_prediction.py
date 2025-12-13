@@ -10,27 +10,20 @@ from sklearn.preprocessing import MinMaxScaler
 from tensorflow.keras.models import Sequential, load_model
 from tensorflow.keras.layers import LSTM, Dense, Dropout
 
-# --- CONFIGURATION & CONSTANTS ---
+# ---------------- CONFIG ----------------
 WINDOW_SIZE = 100
-MODEL_FILE = 'lstm_stock_model.h5'
-DATA_CACHE_TTL = 60 * 60 * 4  # 4 hours
+MODEL_FILE = "lstm_stock_model.h5"
 
-# --- HELPER FUNCTIONS ---
-
+# ---------------- FUNCTIONS ----------------
 def convert_df_to_csv(df):
-    return df.to_csv(index=True).encode('utf-8')
+    return df.to_csv(index=True).encode("utf-8")
 
-@st.cache_data(ttl=DATA_CACHE_TTL)
-def get_stock_data(ticker, start_date, end_date):
-    try:
-        df = yf.download(ticker, start_date, end_date)
-        if df.empty:
-            st.error("No data found. Check ticker symbol.")
-            return None
-        return df
-    except Exception as e:
-        st.error(e)
+@st.cache_data(ttl=60*60*4)
+def get_stock_data(ticker, start, end):
+    df = yf.download(ticker, start, end)
+    if df.empty:
         return None
+    return df
 
 @st.cache_resource
 def build_and_train_model(x_train, y_train, input_shape):
@@ -43,9 +36,8 @@ def build_and_train_model(x_train, y_train, input_shape):
     model.add(Dropout(0.4))
     model.add(Dense(1))
 
-    model.compile(optimizer='adam', loss='mse')
+    model.compile(optimizer="adam", loss="mse")
     model.fit(x_train, y_train, epochs=10, batch_size=32, verbose=0)
-
     model.save(MODEL_FILE)
     return model
 
@@ -56,30 +48,69 @@ def load_or_train_model(x_train, y_train):
     else:
         return build_and_train_model(x_train, y_train, (x_train.shape[1], 1))
 
-# --- APP SETUP ---
+# ---------------- APP ----------------
 st.set_page_config(page_title="StockVerse", layout="wide")
-st.title("📈 Stock Price Prediction")
+st.title("📈 Stock Price Prediction System")
 
-# --- USER INPUT ---
-col1, col2, col3 = st.columns(3)
-with col1:
+# ---------------- INPUT ----------------
+c1, c2, c3 = st.columns(3)
+with c1:
     ticker = st.text_input("Stock Ticker", "AAPL")
-with col2:
+with c2:
     start_date = st.date_input("Start Date", datetime.date(2010, 1, 1))
-with col3:
+with c3:
     end_date = st.date_input("End Date", datetime.date.today())
 
-# --- DATA ---
+# ---------------- DATA ----------------
 df = get_stock_data(ticker, start_date, end_date)
 if df is None:
+    st.error("No data found")
     st.stop()
 
-st.subheader("Raw Data")
+st.subheader("Raw Stock Data")
 st.write(df.tail())
 
-# --- DATA PREPARATION ---
-data = df[['Close']]
+# ---------------- ALTAIR GRAPH (FIXED) ----------------
+st.subheader("Closing Price History")
+
+df_chart = df.reset_index()
+df_chart["Date"] = pd.to_datetime(df_chart["Date"])
+
+alt_chart = alt.Chart(df_chart).mark_line().encode(
+    x="Date:T",
+    y="Close:Q",
+    tooltip=["Date:T", "Open:Q", "High:Q", "Low:Q", "Close:Q"]
+).interactive()
+
+st.altair_chart(alt_chart, use_container_width=True)
+
+# ---------------- CSV DOWNLOAD ----------------
+st.download_button(
+    "Download CSV",
+    convert_df_to_csv(df),
+    f"{ticker}_data.csv",
+    "text/csv"
+)
+
+# ---------------- MOVING AVERAGE GRAPH (FIXED) ----------------
+st.subheader("Moving Average Analysis")
+
+ma100 = df["Close"].rolling(100).mean()
+ma200 = df["Close"].rolling(200).mean()
+
+fig1, ax1 = plt.subplots(figsize=(12,6))
+ax1.plot(df.index, df["Close"], label="Close Price")
+ax1.plot(df.index, ma100, label="MA 100")
+ax1.plot(df.index, ma200, label="MA 200")
+ax1.legend()
+ax1.set_xlabel("Date")
+ax1.set_ylabel("Price")
+st.pyplot(fig1)
+
+# ---------------- DATA PREP ----------------
+data = df[["Close"]]
 train_size = int(len(data) * 0.7)
+
 train_data = data[:train_size]
 test_data = data[train_size:]
 
@@ -94,10 +125,10 @@ for i in range(WINDOW_SIZE, len(train_scaled)):
 x_train, y_train = np.array(x_train), np.array(y_train)
 x_train = x_train.reshape(x_train.shape[0], x_train.shape[1], 1)
 
-# --- MODEL ---
+# ---------------- MODEL ----------------
 model = load_or_train_model(x_train, y_train)
 
-# --- TEST DATA ---
+# ---------------- TEST ----------------
 past_100 = train_data.tail(WINDOW_SIZE)
 final_df = pd.concat([past_100, test_data])
 input_data = scaler.transform(final_df)
@@ -110,31 +141,40 @@ for i in range(WINDOW_SIZE, len(input_data)):
 x_test = np.array(x_test).reshape(-1, WINDOW_SIZE, 1)
 y_test = np.array(y_test)
 
-# --- PREDICTION ---
 y_pred = model.predict(x_test)
+
 y_test_inv = scaler.inverse_transform(y_test)
 y_pred_inv = scaler.inverse_transform(y_pred)
 
-# --- PLOT ---
-st.subheader("Prediction vs Actual")
-fig, ax = plt.subplots(figsize=(12, 6))
-ax.plot(y_test_inv, label="Actual")
-ax.plot(y_pred_inv, label="Predicted")
-ax.legend()
-st.pyplot(fig)
+# ---------------- PREDICTION GRAPH (FIXED) ----------------
+st.subheader("Prediction vs Actual Price")
 
-# --- SIGNAL ---
+test_dates = df.index[train_size:]
+test_dates = test_dates[-len(y_test_inv):]
+
+fig2, ax2 = plt.subplots(figsize=(12,6))
+ax2.plot(test_dates, y_test_inv, label="Actual Price")
+ax2.plot(test_dates, y_pred_inv, label="Predicted Price")
+ax2.legend()
+ax2.set_xlabel("Date")
+ax2.set_ylabel("Price")
+st.pyplot(fig2)
+
+# ---------------- SIGNAL ----------------
+st.subheader("Trading Signal")
+
 last_actual = y_test_inv[-1][0]
 last_pred = y_pred_inv[-1][0]
+diff = ((last_pred - last_actual) / last_actual) * 100
 
-if last_pred > last_actual * 1.01:
-    st.success("BUY 📈")
-elif last_pred < last_actual * 0.99:
-    st.error("SELL 📉")
+if diff > 1:
+    st.success(f"BUY 📈 (+{diff:.2f}%)")
+elif diff < -1:
+    st.error(f"SELL 📉 ({diff:.2f}%)")
 else:
-    st.warning("HOLD 🤝")
+    st.warning(f"HOLD 🤝 ({diff:.2f}%)")
 
-# --- RETRAIN BUTTON ---
+# ---------------- RETRAIN ----------------
 if st.button("Retrain Model"):
     st.cache_resource.clear()
     st.rerun()
