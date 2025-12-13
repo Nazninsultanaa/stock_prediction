@@ -1,7 +1,8 @@
 streamlit
-scikit-learn
-numpy
+yfinance
 pandas
+numpy
 matplotlib
-joblib
-tensorflow.
+scikit-learn
+tensorflow-cpu
+altair
